@@ -609,6 +609,11 @@ impl MusicApi for YandexClient {
             .create_playlist(name)
             .await
             .context("cannot create the playlist")?;
+        // ya-music creates a public playlist, while a new one in Sonora starts private
+        self.ya
+            .set_playlist_visibility(created.id, ya_music::PlaylistVisibility::Private)
+            .await
+            .context("cannot make the new playlist private")?;
         Ok(playlist_text(created.id))
     }
 
@@ -642,6 +647,10 @@ impl MusicApi for YandexClient {
 
     /// Inserts every track at the end in one change.
     async fn add_tracks_to_playlist(&self, playlist_id: &str, track_ids: &[String]) -> Result<()> {
+        // ya-music refuses an empty insert, and a new playlist is created with nothing in it
+        if track_ids.is_empty() {
+            return Ok(());
+        }
         self.ya
             .add_playlist_tracks(self.own(playlist_id)?, track_ids)
             .await
