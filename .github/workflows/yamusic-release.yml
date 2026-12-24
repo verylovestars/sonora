@@ -34,7 +34,8 @@ jobs:
             os: ubuntu-22.04
             name: linux-x64
           - target: aarch64-apple-darwin
-            os: macos-15
+            # macos-15 arm64 runners are often out of capacity; 14 queues on another pool
+            os: macos-14
             name: macos-arm64
           - target: x86_64-pc-windows-msvc
             os: windows-latest
@@ -120,6 +121,8 @@ jobs:
 
   release:
     needs: build
+    # publish whatever built, so a platform stuck in GitHub's queue does not hold back the rest
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
