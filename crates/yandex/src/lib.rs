@@ -41,15 +41,63 @@ impl YandexProvider {
             .await
             .context("cannot reach yandex music with that token")?;
         let profile = client.profile().await?;
-        auth::store(&auth::Credentials { token })?;
+        auth::store(&auth::Credentials {
+            token,
+            refresh: None,
+            expires_at: None,
+        })?;
+        Ok(session(client, profile))
+    }
+
+    /// Signs in with the device flow: shows the code to confirm on Yandex's page, waits for
+    /// it, and keeps the token with what renews it.
+    async fn device(prompt: PromptSink) -> Result<ProviderSession> {
+        let flow = auth::device_flow()?;
+        let grant = flow
+            .begin()
+            .await
+            .context("cannot start the yandex sign-in")?;
+        prompt(SignInPrompt::Code {
+            code: grant.user_code.clone(),
+            url: grant.verification_url.clone(),
+        });
+        let granted = flow
+            .poll_until_granted(&grant, tokio::time::sleep)
+            .await
+            .context("the yandex sign-in was not confirmed")?;
+        let credentials = auth::Credentials::granted(granted, None);
+        let client = YandexClient::connect(&credentials.token)
+            .await
+            .context("cannot reach yandex music with the new token")?;
+        let profile = client.profile().await?;
+        auth::store(&credentials)?;
         Ok(session(client, profile))
     }
 
     async fn restore_stored() -> Result<Option<ProviderSession>> {
-        let Some(remembered) = auth::load() else {
+        let Some(mut remembered) = auth::load() else {
             return Ok(None);
         };
-        match YandexClient::connect(&remembered.token).await {
+        if remembered.due() {
+            match auth::renew(&remembered).await {
+                Ok(renewed) => remembered = renewed,
+                Err(error) => log::warn!("yandex: {error:#}"),
+            }
+        }
+        let connected = match YandexClient::connect(&remembered.token).await {
+            Err(error)
+                if remembered.refresh.is_some()
+                    && !music::trouble::offline(&format!("{error:#}")) =>
+            {
+                log::info!("yandex: the stored token was refused, renewing it: {error:#}");
+                match auth::renew(&remembered).await {
+                    Ok(renewed) => YandexClient::connect(&renewed.token).await,
+                    Err(renewal) => Err(error.context(format!("{renewal:#}"))),
+                }
+            }
+            connected => connected,
+        };
+        match connected {
             Ok(client) => {
                 let profile = client.profile().await?;
                 Ok(Some(session(client, profile)))
@@ -105,7 +153,7 @@ impl MusicProvider for YandexProvider {
     }
 
     fn sign_in_options(&self) -> Vec<SignIn> {
-        vec![SignIn::Secret]
+        vec![SignIn::Default]
     }
 
     fn stored(&self) -> bool {
@@ -136,7 +184,8 @@ impl MusicProvider for YandexProvider {
         mut input: InputSource,
     ) -> Result<ProviderSession> {
         match method {
-            SignIn::Secret | SignIn::Default => {
+            SignIn::Default => Self::device(prompt).await,
+            SignIn::Secret => {
                 prompt(SignInPrompt::Secret);
                 let pasted = input.recv().await.context("sign-in was cancelled")?;
                 Self::connect(&pasted).await
