@@ -1,0 +1,148 @@
+name: yamusic release
+
+# Unsigned builds of this fork for Linux x64, macOS arm64 and Windows x64, attached to a GitHub
+# release. A `yam-v*` tag publishes a release named after it. Running it by hand publishes a
+# rolling `yamusic-latest` prerelease from the chosen branch. It needs no secrets beyond the
+# workflow token, unlike release.yml, which signs and notarises with the upstream's keys.
+
+on:
+  push:
+    tags: ["yam-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: yamusic-release-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_RELEASE_STRIP: symbols
+  RUST_BACKTRACE: 1
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-22.04
+            name: linux-x64
+          - target: aarch64-apple-darwin
+            os: macos-15
+            name: macos-arm64
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            name: windows-x64
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config cmake \
+            libasound2-dev libfontconfig1-dev libfreetype-dev \
+            libx11-dev libxcb1-dev libxcursor-dev libxi-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libvulkan-dev libdbus-1-dev
+
+      # rust-toolchain.toml pins the toolchain, which only brings the host's standard library
+      - name: rust toolchain
+        shell: bash
+        run: rustup toolchain install && rustup target add ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: yamusic-${{ matrix.target }}
+          cache-on-failure: true
+
+      - name: build
+        shell: bash
+        run: cargo build --release --locked --package sonora --target ${{ matrix.target }}
+
+      - name: package
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          NAME: ${{ matrix.name }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist stage
+          bin="target/$TARGET/release"
+          case "$RUNNER_OS" in
+            Windows)
+              cp "$bin/sonora.exe" stage/
+              cp LICENSE* stage/ 2>/dev/null || true
+              (cd stage && 7z a "../dist/sonora-$NAME.zip" .)
+              ;;
+            macOS)
+              app="stage/Sonora.app/Contents"
+              mkdir -p "$app/MacOS" "$app/Resources"
+              cp "$bin/sonora" "$app/MacOS/sonora"
+              icns=$(find assets packaging -name '*.icns' 2>/dev/null | head -1 || true)
+              [ -n "$icns" ] && cp "$icns" "$app/Resources/Sonora.icns"
+              cat > "$app/Info.plist" <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>CFBundleName</key><string>Sonora</string>
+            <key>CFBundleIdentifier</key><string>org.sonorahq.sonora.yamusic</string>
+            <key>CFBundleExecutable</key><string>sonora</string>
+            <key>CFBundleIconFile</key><string>Sonora</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>LSMinimumSystemVersion</key><string>11.0</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict></plist>
+          PLIST
+              # ad-hoc signature, so Apple silicon runs it once the quarantine is cleared
+              codesign --force --deep --sign - stage/Sonora.app
+              ditto -c -k --keepParent stage/Sonora.app "dist/sonora-$NAME.zip"
+              ;;
+            Linux)
+              cp "$bin/sonora" stage/
+              cp LICENSE* stage/ 2>/dev/null || true
+              tar -C stage -czf "dist/sonora-$NAME.tar.gz" .
+              ;;
+          esac
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sonora-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: checksums
+        run: cd dist && sha256sum * > SHA256SUMS
+
+      - name: publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            tag="${GITHUB_REF#refs/tags/}"
+            gh release create "$tag" dist/* --title "$tag" --generate-notes --verify-tag
+          else
+            tag=yamusic-latest
+            gh release delete "$tag" --yes --cleanup-tag 2>/dev/null || true
+            gh release create "$tag" dist/* --target "$GITHUB_SHA" --prerelease \
+              --title "Latest ${GITHUB_REF_NAME} build" \
+              --notes "Unsigned build of ${GITHUB_SHA::7} from ${GITHUB_REF_NAME}."
+          fi
