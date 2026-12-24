@@ -36,6 +36,7 @@ soundcloud.workspace = true
 spotify.workspace = true
 subsonic.workspace = true
 tidal.workspace = true
+yandex.workspace = true
 youtube.workspace = true
 state.workspace = true
 storage.workspace = true

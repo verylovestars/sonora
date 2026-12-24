@@ -13,18 +13,18 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result};
 use async_trait::async_trait;
 
-use crate::{
-    Capabilities, InputSource, MusicApi as _, MusicProvider, PlaybackFactory, PromptSink,
+use music::features::{Keeps, PlaylistVisibility, Qualities, Radio};
+use music::{
+    Features, InputSource, MusicApi as _, MusicProvider, PlaybackFactory, PromptSink,
     ProviderSession, Shape, SignIn, SignInPrompt,
 };
 
 pub use auth::{TOKEN_PAGE, token};
 pub use client::YandexClient;
 pub use decrypt::Sealed;
-pub use playback::Factory;
 
 /// A Yandex track downloading and decrypting as it plays.
-pub type Stream = crate::stream::Stream<Sealed>;
+pub type Stream = sound::stream::Stream<Sealed>;
 
 pub struct YandexProvider;
 
@@ -52,7 +52,7 @@ impl YandexProvider {
                 let profile = client.profile().await?;
                 Ok(Some(session(client, profile)))
             }
-            Err(error) if crate::trouble::offline(&format!("{error:#}")) => Err(error),
+            Err(error) if music::trouble::offline(&format!("{error:#}")) => Err(error),
             Err(error) => {
                 log::warn!("yandex: the stored token is no longer usable: {error:#}");
                 Ok(None)
@@ -61,18 +61,19 @@ impl YandexProvider {
     }
 }
 
-fn session(client: YandexClient, profile: crate::UserProfile) -> ProviderSession {
+fn session(client: YandexClient, profile: music::UserProfile) -> ProviderSession {
+    let api = Arc::new(client.clone());
     ProviderSession {
         profile,
-        api: Arc::new(client.clone()),
-        playback: Arc::new(Factory::new(client)),
+        playback: playback::factory(client),
         shape: Shape::Saved,
         authenticated: true,
-        capabilities: Capabilities {
-            playcounts: false,
-            qualities: client::QUALITIES,
-            ..Capabilities::ALL
-        },
+        features: Features::default()
+            .with::<dyn Radio>(api.clone())
+            .with::<dyn PlaylistVisibility>(api.clone())
+            .fact(Keeps)
+            .fact(Qualities(client::QUALITIES)),
+        api,
     }
 }
 
@@ -92,7 +93,7 @@ impl MusicProvider for YandexProvider {
         "yandex"
     }
 
-    fn link(&self, link: &str) -> Option<crate::link::Linked> {
+    fn link(&self, link: &str) -> Option<music::link::Linked> {
         links::read(link)
     }
 
@@ -118,7 +119,7 @@ impl MusicProvider for YandexProvider {
         let client = YandexClient::offline(&remembered.token)
             .inspect_err(|error| log::warn!("yandex: cannot build an offline client: {error:#}"))
             .ok()?;
-        Some(Arc::new(Factory::new(client)))
+        Some(playback::factory(client))
     }
 
     async fn restore(&self) -> Result<Option<ProviderSession>> {

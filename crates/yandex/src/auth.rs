@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use anyhow::{Context as _, Result, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::credentials;
+use music::credentials;
 
 /// Where the token is handed out: Yandex's OAuth page for the Android app's client, answering
 /// with the token in the address it redirects to.

@@ -7456,6 +7456,7 @@ dependencies = [
  "windows-sys 0.61.2",
  "winresource",
  "x11rb 0.14.0",
+ "yandex",
  "youtube",
  "zbus 5.19.0",
 ]
@@ -8912,6 +8913,7 @@ dependencies = [
  "ui",
  "unicode-bidi",
  "unicode-segmentation",
+ "yandex",
 ]
 
 [[package]]
@@ -9924,6 +9926,28 @@ name = "y4m"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7a5a4b21e1a62b67a2970e6831bc091d7b87e119e7f9791aef9702e3bef04448"
+
+[[package]]
+name = "yandex"
+version = "0.55.1"
+dependencies = [
+ "aes",
+ "anyhow",
+ "async-trait",
+ "base64 0.23.1",
+ "ctr",
+ "engine",
+ "futures",
+ "log",
+ "music",
+ "reqwest 0.13.5",
+ "ring",
+ "rodio",
+ "serde",
+ "serde_json",
+ "sound",
+ "tokio",
+]
 
 [[package]]
 name = "yazi"

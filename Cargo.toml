@@ -16,6 +16,7 @@ apple = { git = "https://github.com/sonorahq/sonora-core", rev = "b038fa28c8150a
 archive = { git = "https://github.com/sonorahq/sonora-core", rev = "b038fa28c8150ae477092366c02ddb452b54389a" }
 artwork = { git = "https://github.com/sonorahq/sonora-core", rev = "b038fa28c8150ae477092366c02ddb452b54389a" }
 deezer = { git = "https://github.com/sonorahq/sonora-core", rev = "b038fa28c8150ae477092366c02ddb452b54389a" }
+engine = { git = "https://github.com/sonorahq/sonora-core", rev = "b038fa28c8150ae477092366c02ddb452b54389a" }
 jellyfin = { git = "https://github.com/sonorahq/sonora-core", rev = "b038fa28c8150ae477092366c02ddb452b54389a" }
 local = { git = "https://github.com/sonorahq/sonora-core", rev = "b038fa28c8150ae477092366c02ddb452b54389a" }
 logic = { git = "https://github.com/sonorahq/sonora-core", rev = "b038fa28c8150ae477092366c02ddb452b54389a" }
@@ -26,6 +27,7 @@ plex = { git = "https://github.com/sonorahq/sonora-core", rev = "b038fa28c8150ae
 rooms = { git = "https://github.com/sonorahq/sonora-core", rev = "b038fa28c8150ae477092366c02ddb452b54389a" }
 scrobble = { git = "https://github.com/sonorahq/sonora-core", rev = "b038fa28c8150ae477092366c02ddb452b54389a" }
 soloist = { git = "https://github.com/sonorahq/sonora-core", rev = "b038fa28c8150ae477092366c02ddb452b54389a" }
+sound = { git = "https://github.com/sonorahq/sonora-core", rev = "b038fa28c8150ae477092366c02ddb452b54389a" }
 soundcloud = { git = "https://github.com/sonorahq/sonora-core", rev = "b038fa28c8150ae477092366c02ddb452b54389a" }
 spotify = { git = "https://github.com/sonorahq/sonora-core", rev = "b038fa28c8150ae477092366c02ddb452b54389a" }
 storage = { git = "https://github.com/sonorahq/sonora-core", rev = "b038fa28c8150ae477092366c02ddb452b54389a" }
@@ -43,7 +45,9 @@ state = { path = "crates/state" }
 ui = { path = "crates/ui" }
 views = { path = "crates/views" }
 webview = { path = "crates/webview" }
+yandex = { path = "crates/yandex" }
 
+aes = "0.9"
 anyhow = "1.0"
 async-trait = "0.1"
 base64 = "0.23"
@@ -56,6 +60,7 @@ clap = { version = "4", default-features = false, features = [
     "derive",
 ] }
 clap_complete = "4.6"
+ctr = "0.10"
 dirs = "7"
 discord-rich-presence = "1.1"
 env_logger = "0.11"
@@ -163,6 +168,8 @@ ashpd = { version = "0.13", default-features = false, features = [
     "inhibit",
     "settings",
 ] }
+ring = "0.17"
+rodio = { version = "0.22", default-features = false, features = ["playback", "experimental"] }
 reqwest = { version = "0.13", default-features = false, features = [
     "blocking",
     "brotli",

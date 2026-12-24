@@ -1,4 +1,4 @@
-//! Playback for Yandex Music: what [`crate::engine`] needs that is Yandex's own.
+//! Playback for Yandex Music: what [`music::engine`] needs that is Yandex's own.
 //!
 //! The file arrives encrypted with AES in counter mode, so the stream decrypts each chunk as it
 //! lands and what the buffer holds is always in the clear. From there rodio decodes an ordinary
@@ -12,12 +12,15 @@ use async_trait::async_trait;
 use rodio::Source as _;
 use serde::{Deserialize, Serialize};
 
-use crate::engine::{self, Fetch};
-use crate::stream::Reader;
-use crate::vault::{Recording, Shelf};
-use crate::yandex::client::{self, YandexClient};
-use crate::yandex::{Sealed, Stream};
-use crate::{Encoding, PlaybackConfig, PlaybackEvents, PlaybackFactory, Player, Quality};
+use std::sync::Arc;
+
+use engine::{self, Fetch};
+use music::vault::{Recording, Shelf};
+use music::{Ask, Encoding, PlaybackFactory, TrackId};
+use sound::decode::{self, Decoded, Media};
+
+use crate::client::{self, YandexClient};
+use crate::{Sealed, Stream};
 
 /// A track downloading and decrypting, and what it is encoded as.
 #[derive(Clone)]
@@ -26,33 +29,16 @@ pub struct Loaded {
     encoding: Option<Encoding>,
 }
 
-pub struct Factory {
-    client: YandexClient,
-}
-
-impl Factory {
-    pub fn new(client: YandexClient) -> Self {
-        Self { client }
-    }
-}
-
-impl PlaybackFactory for Factory {
-    fn start(&self, config: PlaybackConfig) -> (Box<dyn Player>, Box<dyn PlaybackEvents>) {
-        engine::start(
-            Yandex {
-                client: self.client.clone(),
-                quality: config.quality,
-                shelf: config.vault.as_ref().map(|vault| vault.shelf("yandex")),
-            },
-            config,
-        )
-    }
+/// Starts the playback engine for a session, signed in or offline.
+pub fn factory(client: YandexClient) -> Arc<dyn PlaybackFactory> {
+    engine::factory(move |config| Yandex {
+        client: client.clone(),
+        shelf: config.vault.as_ref().map(|vault| vault.shelf("yandex")),
+    })
 }
 
 struct Yandex {
     client: YandexClient,
-    /// The level every track is asked for at.
-    quality: Quality,
     /// Where played tracks are kept, still encrypted the way the storage sent them.
     shelf: Option<Shelf>,
 }
@@ -96,7 +82,6 @@ impl Yandex {
 #[async_trait]
 impl Fetch for Yandex {
     type Loaded = Loaded;
-    type Source = rodio::Decoder<Reader<Sealed>>;
 
     fn name(&self) -> &'static str {
         "yandex"
@@ -108,12 +93,13 @@ impl Fetch for Yandex {
 
     /// Asks where the file is at the chosen level, or the best below it the account is
     /// allowed, and starts decrypting it as it arrives.
-    async fn load(&self, id: &str) -> Result<Loaded> {
-        let served = YandexClient::served(self.quality);
+    async fn load(&self, track: &TrackId, ask: Ask) -> Result<Loaded> {
+        let id = track.require_provider()?;
+        let served = YandexClient::served(ask.quality);
         if let Some(loaded) = self.recall(id, served).await {
             return Ok(loaded);
         }
-        let opened = self.client.open_stream(id, self.quality).await?;
+        let opened = self.client.open_stream(id, ask.quality).await?;
         let key = client::file_key(opened.key.as_deref())?;
         let total = opened.response.content_length();
         let body = match &self.shelf {
@@ -156,9 +142,10 @@ impl Fetch for Yandex {
 
     /// Builds a decoder over a stream and places it at `at`. The bytes past the preroll are
     /// still arriving, so this only reads the header.
-    fn open(&self, id: &str, loaded: &Loaded, at: Duration) -> Option<Self::Source> {
-        let mut builder = rodio::Decoder::builder()
-            .with_data(loaded.stream.reader())
+    fn open(&self, track: &TrackId, loaded: &Loaded, at: Duration) -> Option<Decoded> {
+        let id = track.provider()?;
+        let mut builder = decode::builder()
+            .with_data(Media::new(loaded.stream.reader()))
             .with_seekable(true);
         if let Some(total) = loaded.stream.total() {
             builder = builder.with_byte_len(total);
@@ -184,6 +171,6 @@ impl Fetch for Yandex {
                 at.as_secs()
             );
         }
-        Some(decoder)
+        Some(Decoded::new(decoder))
     }
 }

@@ -1,8 +1,8 @@
 //! Yandex Music's links: music.yandex pages on every regional domain, and the `yandexmusic://`
 //! addresses the website opens the app with, which put the kind where a host would be.
 
-use crate::link::{self, Linked};
-use crate::yandex::wire;
+use crate::wire;
+use music::link::{self, Linked};
 
 /// The regional sites, which all lead to the same catalogue.
 const HOSTS: [&str; 6] = [

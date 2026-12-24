@@ -40,7 +40,7 @@ impl Sealed {
     }
 }
 
-impl crate::stream::Body for Sealed {
+impl sound::stream::Body for Sealed {
     fn feed(&mut self, chunk: &[u8], out: &mut Vec<u8>) {
         let start = out.len();
         out.extend_from_slice(chunk);
@@ -48,15 +48,11 @@ impl crate::stream::Body for Sealed {
             cipher.apply_keystream(&mut out[start..]);
         }
     }
-
-    fn confidential(&self) -> bool {
-        self.cipher.is_some()
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::stream::Body as _;
+    use sound::stream::Body as _;
 
     use super::*;
 

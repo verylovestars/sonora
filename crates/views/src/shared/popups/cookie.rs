@@ -78,7 +78,7 @@ const DEEZER: Guide = Guide {
 /// Yandex signs in with an OAuth token rather than a cookie, read from the address its own
 /// sign-in page ends on.
 const YANDEX: Guide = Guide {
-    url: music::yandex::TOKEN_PAGE,
+    url: yandex::TOKEN_PAGE,
     title: "login-token-title",
     hint: "login-token-hint",
     steps: [

@@ -7,7 +7,10 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::{Album, ArtistRef, Playlist, ReleaseType, SavedArtist, Track, UserProfile};
+use music::{
+    Album, ArtistRef, ItemId, Playlist, ReleaseDate, ReleaseType, SavedArtist, Track, TrackId,
+    TrackMeta, UserProfile,
+};
 
 /// The size every cover is first handed out at. [`resize`] swaps it for a bigger one.
 const COVER: &str = "400x400";
@@ -56,7 +59,7 @@ pub fn list<'a>(value: &'a Value, key: &str) -> &'a [Value] {
 
 /// An ISO 8601 time as unix seconds.
 fn when(value: &Value, keys: &[&str]) -> Option<i64> {
-    crate::iso_8601_to_epoch(text(value, keys))
+    music::iso_8601_to_epoch(text(value, keys))
 }
 
 /// The `https` url of a picture the api names by a `%%` template such as
@@ -115,7 +118,9 @@ fn artists_of(value: &Value) -> (String, Vec<ArtistRef>) {
                 // a various-artists entry has an id that leads to no page
                 id: (artist["various"] != true)
                     .then(|| id(&artist["id"]))
-                    .flatten(),
+                    .flatten()
+                    .map(ItemId::provider),
+                ..ArtistRef::default()
             })
         })
         .collect();
@@ -143,21 +148,23 @@ pub fn track(value: &Value) -> Option<Track> {
     let album = list(value, "albums").first();
     let position = album.map(|album| &album["trackPosition"]);
     Some(Track {
-        id: Some(id),
+        id: Some(TrackId::Provider(id)),
         name: titled(value),
         playable: value["available"] != false,
-        artists,
-        artist_refs,
+        artists: artists.into(),
+        artist_refs: artist_refs.into(),
         album: album
             .and_then(|album| text(album, &["title"]))
             .unwrap_or_default()
-            .to_owned(),
-        album_id: album.and_then(|album| self::id(&album["id"])),
-        cover: cover(value).or_else(|| album.and_then(cover)),
+            .into(),
+        album_id: album
+            .and_then(|album| self::id(&album["id"]))
+            .map(ItemId::provider),
+        cover: cover(value)
+            .or_else(|| album.and_then(cover))
+            .map(Into::into),
         duration: Duration::from_millis(number(value, &["durationMs"]).unwrap_or_default()),
         added_at: None,
-        added_by: None,
-        playcount: None,
         popularity: 0,
         explicit: explicit(value),
         track_number: position
@@ -166,12 +173,15 @@ pub fn track(value: &Value) -> Option<Track> {
         disc_number: position
             .and_then(|position| number(position, &["volume"]))
             .unwrap_or(1) as u32,
-        tags: album
-            .and_then(|album| text(album, &["genre"]))
-            .map(|genre| vec![genre.to_owned()])
-            .unwrap_or_default(),
-        languages: Vec::new(),
-        credits: Vec::new(),
+        meta: TrackMeta {
+            tags: album
+                .and_then(|album| text(album, &["genre"]))
+                .map(|genre| vec![genre.to_owned()])
+                .unwrap_or_default(),
+            ..TrackMeta::default()
+        }
+        .into(),
+        ..Track::default()
     })
 }
 
@@ -210,10 +220,9 @@ pub fn album(value: &Value) -> Option<Album> {
     let id = id(&value["id"])?;
     let (artists, artist_refs) = artists_of(value);
     let release_date = text(value, &["releaseDate"])
-        .map(|date| date.get(..10).unwrap_or(date).to_owned())
-        .unwrap_or_default();
+        .and_then(|date| ReleaseDate::parse(date.get(..10).unwrap_or(date)));
     Some(Album {
-        id,
+        id: ItemId::provider(id),
         name: titled(value),
         artists,
         artist_refs,
@@ -259,7 +268,7 @@ pub fn portrait(value: &Value, size: &str) -> Option<String> {
 pub fn saved_artist(value: &Value) -> Option<SavedArtist> {
     let artist = value.get("artist").unwrap_or(value);
     Some(SavedArtist {
-        id: id(&artist["id"])?,
+        id: ItemId::provider(id(&artist["id"])?),
         name: text(artist, &["name"])?.to_owned(),
         cover: portrait(artist, COVER),
         added_at: when(value, &["timestamp"]),
@@ -294,7 +303,7 @@ pub fn playlist(value: &Value, me: &str) -> Option<Playlist> {
     let owner_id = id(&owner["uid"]).or_else(|| id(&value["uid"]))?;
     let kind = id(&value["kind"])?;
     Some(Playlist {
-        id: playlist_id(&owner_id, &kind),
+        id: ItemId::provider(playlist_id(&owner_id, &kind)),
         name: text(value, &["title"]).unwrap_or_default().to_owned(),
         owner: text(owner, &["name", "login"])
             .unwrap_or_default()
@@ -307,6 +316,7 @@ pub fn playlist(value: &Value, me: &str) -> Option<Playlist> {
         track_count: number(value, &["trackCount"]).unwrap_or_default() as u32,
         modified_at: when(value, &["modified"]),
         owner_id,
+        ..Playlist::default()
     })
 }
 
@@ -353,10 +363,10 @@ mod tests {
             }]
         });
         let track = track(&value).unwrap();
-        assert_eq!(track.id.as_deref(), Some("12345"));
+        assert_eq!(track.id.as_ref().and_then(TrackId::provider), Some("12345"));
         assert_eq!(track.name, "Song (Live)");
-        assert_eq!(track.artists, "One, Two");
-        assert_eq!(track.album_id.as_deref(), Some("99"));
+        assert_eq!(&*track.artists, "One, Two");
+        assert_eq!(track.album_id.as_ref().map(ItemId::as_str), Some("99"));
         assert_eq!(
             track.cover.as_deref(),
             Some("https://avatars.yandex.net/x/400x400")
@@ -379,9 +389,9 @@ mod tests {
             }
         });
         let playlist = playlist(&value, "42").unwrap();
-        assert_eq!(playlist.id, "42:1003");
+        assert_eq!(playlist.id.as_str(), "42:1003");
         assert!(playlist.owned && playlist.public);
         assert_eq!(playlist.owner, "me");
-        assert_eq!(split_playlist(&playlist.id), Some(("42", "1003")));
+        assert_eq!(split_playlist(playlist.id.as_str()), Some(("42", "1003")));
     }
 }

@@ -16,11 +16,12 @@ use base64::engine::general_purpose::STANDARD;
 use futures::StreamExt as _;
 use serde_json::{Value, json};
 
-use crate::yandex::{decrypt, wire};
-use crate::{
+use crate::{decrypt, wire};
+use music::features::{PlaylistVisibility, Radio};
+use music::{
     Album, AlbumDetail, Artist, ArtistCatalogue, ArtistProfile, ArtistRef, CoverSize, Encoding,
-    MediaKind, MusicApi, Offer, Playlist, PlaylistDetail, Quality, SavedArtist, SignInFailure,
-    SignInProblem, Throttled, Track, UserProfile, distinct_covers, escape,
+    ItemId, MediaKind, MusicApi, Offer, Playlist, PlaylistDetail, Quality, SavedArtist,
+    SignInFailure, SignInProblem, Throttled, Track, TrackId, UserProfile, distinct_covers, escape,
 };
 
 pub(crate) const API: &str = "https://api.music.yandex.net";
@@ -457,7 +458,8 @@ impl MusicApi for YandexClient {
         let artist = &brief["artist"];
         let own = ArtistRef {
             name: wire::text(artist, &["name"]).unwrap_or_default().to_owned(),
-            id: Some(artist_id.to_owned()),
+            id: Some(ItemId::provider(artist_id)),
+            ..ArtistRef::default()
         };
         Ok(Artist {
             name: own.name.clone(),
@@ -470,6 +472,7 @@ impl MusicApi for YandexClient {
                 .filter_map(wire::album)
                 .map(|album| album.credit(&own))
                 .collect(),
+            ..Artist::default()
         })
     }
 
@@ -494,6 +497,7 @@ impl MusicApi for YandexClient {
                         .collect()
                 })
                 .unwrap_or_default(),
+            ..ArtistCatalogue::default()
         })
     }
 
@@ -521,7 +525,7 @@ impl MusicApi for YandexClient {
             .unwrap_or_default()
             .iter()
             .filter_map(wire::saved_artist)
-            .filter_map(|artist| Some((artist.id, artist.cover?)))
+            .filter_map(|artist| Some((artist.id.as_str().to_owned(), artist.cover?)))
             .collect())
     }
 
@@ -538,13 +542,17 @@ impl MusicApi for YandexClient {
         let added: HashMap<String, i64> = entries
             .iter()
             .filter_map(|entry| {
-                let at = crate::iso_8601_to_epoch(wire::text(entry, &["timestamp"]))?;
+                let at = music::iso_8601_to_epoch(wire::text(entry, &["timestamp"]))?;
                 Some((wire::id(&entry["id"])?, at))
             })
             .collect();
         let mut tracks = self.tracks(&ids).await?;
         for track in &mut tracks {
-            track.added_at = track.id.as_ref().and_then(|id| added.get(id).copied());
+            track.added_at = track
+                .id
+                .as_ref()
+                .and_then(TrackId::provider)
+                .and_then(|id| added.get(id).copied());
         }
         Ok(tracks)
     }
@@ -565,8 +573,9 @@ impl MusicApi for YandexClient {
             .with_context(|| format!("cannot read the yandex track {track_id}"))
     }
 
-    async fn track_playcount(&self, _track_id: &str) -> Result<Option<u64>> {
-        Ok(None)
+    /// Yandex names nobody beyond a track's artists, so the song page credits those itself.
+    async fn credits(&self, _track_id: &str) -> Result<Vec<music::Credit>> {
+        Ok(Vec::new())
     }
 
     async fn playlists(&self) -> Result<Vec<Playlist>> {
@@ -598,7 +607,7 @@ impl MusicApi for YandexClient {
             .await
             .context("cannot create the playlist")?;
         wire::playlist(&created, self.uid())
-            .map(|playlist| playlist.id)
+            .map(|playlist| playlist.id.as_str().to_owned())
             .context("the created playlist came back with no id")
     }
 
@@ -640,22 +649,6 @@ impl MusicApi for YandexClient {
         self.like("playlist", playlist_id, true).await
     }
 
-    async fn set_playlist_public(&self, playlist_id: &str, public: bool) -> Result<()> {
-        let kind = self.own_kind(playlist_id)?;
-        let visibility = if public { "public" } else { "private" };
-        self.post(
-            &format!(
-                "/users/{}/playlists/{}/visibility",
-                escape::component(self.uid()),
-                escape::component(kind)
-            ),
-            &[("value", visibility)],
-        )
-        .await
-        .context("cannot change the playlist's visibility")?;
-        Ok(())
-    }
-
     async fn add_track_to_playlist(&self, playlist_id: &str, track_id: &str) -> Result<()> {
         self.add_tracks_to_playlist(playlist_id, &[track_id.to_owned()])
             .await
@@ -669,7 +662,12 @@ impl MusicApi for YandexClient {
         let (playlist, tracks) = (playlist?, tracks?);
         let albums: HashMap<&str, &str> = tracks
             .iter()
-            .filter_map(|track| Some((track.id.as_deref()?, track.album_id.as_deref()?)))
+            .filter_map(|track| {
+                Some((
+                    track.id.as_ref()?.provider()?,
+                    track.album_id.as_ref()?.as_str(),
+                ))
+            })
             .collect();
         let entries: Vec<Value> = track_ids
             .iter()
@@ -679,7 +677,7 @@ impl MusicApi for YandexClient {
             })
             .collect();
         let at = wire::number(&playlist, &["trackCount"])
-            .unwrap_or(wire::list(&playlist, "tracks").len() as u64);
+            .unwrap_or_else(|| wire::list(&playlist, "tracks").len() as u64);
         let revision = wire::number(&playlist, &["revision"]).unwrap_or_default();
         self.change(
             playlist_id,
@@ -773,6 +771,7 @@ impl MusicApi for YandexClient {
         Ok(AlbumDetail {
             album,
             tracks: wire::volumes(&value),
+            ..AlbumDetail::default()
         })
     }
 
@@ -800,32 +799,6 @@ impl MusicApi for YandexClient {
     async fn playlist_covers(&self, playlist_id: &str, wanted: usize) -> Result<Vec<String>> {
         let tracks = self.playlist_tracks(playlist_id).await?;
         Ok(distinct_covers(&tracks, wanted))
-    }
-
-    /// The track's station, a stretch at a time, each continuing after the last track of the
-    /// one before. Where the station will not answer, the similar tracks stand in for it.
-    async fn track_radio(
-        &self,
-        track_id: &str,
-        from: Option<&str>,
-    ) -> Result<(Vec<Track>, Option<String>)> {
-        match self.station(track_id, from).await {
-            Ok(tracks) if !tracks.is_empty() => {
-                let next = tracks.last().and_then(|track| track.id.clone());
-                Ok((tracks, next))
-            }
-            Ok(_) if from.is_some() => Ok((Vec::new(), None)),
-            result => {
-                if let Err(error) = result {
-                    log::warn!("yandex: the station of {track_id} did not answer: {error:#}");
-                }
-                let similar = self
-                    .similar(track_id)
-                    .await
-                    .context("cannot load the similar tracks")?;
-                Ok((similar, None))
-            }
-        }
     }
 
     async fn search(&self, query: &str) -> Result<Vec<Track>> {
@@ -856,5 +829,55 @@ impl MusicApi for YandexClient {
             .iter()
             .filter_map(|value| wire::playlist(value, self.uid()))
             .collect())
+    }
+}
+
+#[async_trait]
+impl PlaylistVisibility for YandexClient {
+    async fn set_playlist_public(&self, playlist_id: &str, public: bool) -> Result<()> {
+        let kind = self.own_kind(playlist_id)?;
+        let visibility = if public { "public" } else { "private" };
+        self.post(
+            &format!(
+                "/users/{}/playlists/{}/visibility",
+                escape::component(self.uid()),
+                escape::component(kind)
+            ),
+            &[("value", visibility)],
+        )
+        .await
+        .context("cannot change the playlist's visibility")?;
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl Radio for YandexClient {
+    /// The track's station, a stretch at a time, each continuing after the last track of the
+    /// one before. Where the station will not answer, the similar tracks stand in for it.
+    async fn track_radio(
+        &self,
+        track_id: &str,
+        from: Option<&str>,
+    ) -> Result<(Vec<Track>, Option<String>)> {
+        match self.station(track_id, from).await {
+            Ok(tracks) if !tracks.is_empty() => {
+                let next = tracks
+                    .last()
+                    .and_then(|track| track.id.clone()?.into_provider());
+                Ok((tracks, next))
+            }
+            Ok(_) if from.is_some() => Ok((Vec::new(), None)),
+            result => {
+                if let Err(error) = result {
+                    log::warn!("yandex: the station of {track_id} did not answer: {error:#}");
+                }
+                let similar = self
+                    .similar(track_id)
+                    .await
+                    .context("cannot load the similar tracks")?;
+                Ok((similar, None))
+            }
+        }
     }
 }

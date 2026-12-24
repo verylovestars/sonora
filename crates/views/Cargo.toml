@@ -12,6 +12,7 @@ jiff.workspace = true
 logic.workspace = true
 lyrics.workspace = true
 music.workspace = true
+yandex.workspace = true
 input.workspace = true
 router.workspace = true
 scrobble.workspace = true
