@@ -43,7 +43,7 @@ available from the upstream repositories linked below and from <https://crates.i
 Where a dependency offers a choice of licenses, Sonora relies on the permissive
 option: Apache-2.0 for `self_cell`, MPL-2.0 for `priority-queue`.
 
-The Yandex Music client in `crates/music/src/yandex` follows the endpoints and the
+The Yandex Music client in `crates/yandex` follows the endpoints and the
 request signing of yandex-music-rs (<https://github.com/vyfor/yandex-music-rs>),
 Copyright (c) 2024 vyfor, under the MIT License whose text is below.
 
