@@ -10030,12 +10030,14 @@ checksum = "7a5a4b21e1a62b67a2970e6831bc091d7b87e119e7f9791aef9702e3bef04448"
 
 [[package]]
 name = "ya-music"
-version = "0.3.1"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "71cb548d31f01051e9e53f08a1962402ed216adf851db669ee421be8a165ffdc"
+checksum = "0ce839bb944a1f6dd28dceedf62d52754e4583d11d6c2a7c65a4b5c4fb2cf358"
 dependencies = [
+ "aes",
  "base64 0.22.1",
  "chrono",
+ "ctr",
  "hmac",
  "md5",
  "percent-encoding",
@@ -10054,14 +10056,12 @@ dependencies = [
  "aes",
  "anyhow",
  "async-trait",
- "base64 0.23.1",
  "ctr",
  "engine",
  "futures",
  "log",
  "music",
  "reqwest 0.13.5",
- "ring",
  "rodio",
  "serde",
  "serde_json",

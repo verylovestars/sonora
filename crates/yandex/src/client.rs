@@ -7,14 +7,13 @@
 //! `yandex-music-api`, since Yandex documents none of them.
 
 use std::collections::{HashMap, HashSet};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, bail};
 use async_trait::async_trait;
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use futures::StreamExt as _;
-use serde_json::{Value, json};
+use serde_json::Value;
+
+use ya_music::{PlaylistId, StreamQuality};
 
 use crate::{decrypt, wire};
 use music::features::{PlaylistVisibility, Radio};
@@ -38,21 +37,6 @@ const LOOKUPS_AT_ONCE: usize = 4;
 const DISCOGRAPHY: u32 = 200;
 /// How many results a search asks for.
 const SEARCH_PAGE: u32 = 30;
-
-/// The key `get-file-info` asks its query to be signed with, the Android app's own.
-const SIGN_KEY: &[u8] = b"p93jhgh689SBReK6ghtw62";
-/// Every codec a file may come in, plain containers first. Yandex picks one for the level.
-const CODECS: [&str; 7] = [
-    "flac",
-    "aac",
-    "he-aac",
-    "mp3",
-    "flac-mp4",
-    "aac-mp4",
-    "he-aac-mp4",
-];
-/// Files come encrypted; asking for them in the clear gets the lossless ones refused.
-const TRANSPORT: &str = "encraw";
 
 /// The levels Yandex serves, best first: lossless, `nq` and `lq`.
 pub(crate) const QUALITIES: &[Offer] = &[
@@ -105,6 +89,11 @@ impl YandexClient {
             .await
             .context("cannot read the account")?;
         client.profile = wire::profile(&status);
+        client
+            .ya
+            .account()
+            .await
+            .context("cannot read the account through ya-music")?;
         if client.profile.id.is_empty() {
             return Err(SignInFailure(SignInProblem::Credentials))
                 .context("yandex answered with no account for that token");
@@ -213,15 +202,23 @@ impl YandexClient {
 
     /// Likes or unlikes items of one `kind` (`track`, `album`, `artist` or `playlist`).
     async fn like(&self, kind: &str, id: &str, liked: bool) -> Result<()> {
-        let action = if liked { "add-multiple" } else { "remove" };
-        let path = format!(
-            "/users/{}/likes/{kind}s/{action}",
-            escape::component(self.uid())
-        );
-        self.post(&path, &[(&format!("{kind}-ids"), id)])
-            .await
-            .with_context(|| format!("cannot change the like on {kind} {id}"))?;
-        Ok(())
+        let ya = &self.ya;
+        let number = || {
+            id.parse::<u64>()
+                .with_context(|| format!("{id} is not a yandex {kind} id"))
+        };
+        let done = match (kind, liked) {
+            ("track", true) => ya.like_track(id).await,
+            ("track", false) => ya.unlike_track(id).await,
+            ("album", true) => ya.like_album(number()?).await,
+            ("album", false) => ya.unlike_album(number()?).await,
+            ("artist", true) => ya.like_artist(number()?).await,
+            ("artist", false) => ya.unlike_artist(number()?).await,
+            ("playlist", true) => ya.like_playlist(playlist_ref(id)?).await,
+            ("playlist", false) => ya.unlike_playlist(playlist_ref(id)?).await,
+            _ => bail!("yandex music has no likes on {kind}s"),
+        };
+        done.with_context(|| format!("cannot change the like on {kind} {id}"))
     }
 
     /// A playlist as the api answers it, with its tracks in full.
@@ -246,6 +243,12 @@ impl YandexClient {
         }
     }
 
+    /// An owned playlist as [`ya_music`] names it, refusing anyone else's.
+    fn own(&self, playlist_id: &str) -> Result<PlaylistId> {
+        self.own_kind(playlist_id)?;
+        playlist_ref(playlist_id)
+    }
+
     /// The tracks of a playlist answer. A rich answer carries every track; a short one only
     /// names them, and the rest is looked up.
     async fn playlist_entries(&self, value: &Value) -> Result<Vec<Track>> {
@@ -258,23 +261,6 @@ impl YandexClient {
     }
 
     /// Applies one change to an owned playlist, at the revision it was read at.
-    async fn change(&self, playlist_id: &str, revision: u64, diff: Value) -> Result<()> {
-        let kind = self.own_kind(playlist_id)?;
-        let path = format!(
-            "/users/{}/playlists/{}/change-relative",
-            escape::component(self.uid()),
-            escape::component(kind)
-        );
-        let diff = json!([diff]).to_string();
-        self.post(
-            &path,
-            &[("diff", &diff), ("revision", &revision.to_string())],
-        )
-        .await
-        .context("cannot change the playlist")?;
-        Ok(())
-    }
-
     async fn search_kind(&self, query: &str, kind: &str) -> Result<Value> {
         let found = self
             .get(&format!(
@@ -318,70 +304,71 @@ impl YandexClient {
         Ok(wire::tracks(wire::list(&similar, "similarTracks")))
     }
 
-    /// What `get-file-info` calls `quality`, the level a file is asked for at.
+    /// What `get-file-info` calls `quality`, the level a file is asked for at. It names where
+    /// a kept file sits in the vault, so it stays the service's own word.
     pub(crate) fn served(quality: Quality) -> &'static str {
-        match quality.within(QUALITIES) {
-            Quality::HiRes | Quality::Lossless => "lossless",
-            Quality::High | Quality::Normal => "nq",
-            Quality::Low => "lq",
+        match Self::tier(quality) {
+            StreamQuality::Lossless => "lossless",
+            StreamQuality::High => "nq",
+            StreamQuality::Standard => "lq",
         }
     }
 
-    /// Asks where a track's file is at `quality` and starts downloading it.
+    fn tier(quality: Quality) -> StreamQuality {
+        match quality.within(QUALITIES) {
+            Quality::HiRes | Quality::Lossless => StreamQuality::Lossless,
+            Quality::High | Quality::Normal => StreamQuality::High,
+            Quality::Low => StreamQuality::Standard,
+        }
+    }
+
+    /// Asks [`ya_music`] where a track's file is at `quality` and starts downloading it. A
+    /// lossless file comes encrypted, with its key beside the address.
     pub async fn open_stream(&self, track_id: &str, quality: Quality) -> Result<Opened> {
-        let served = Self::served(quality);
-        let ts = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs()
-            .to_string();
-        let sign = sign(&ts, track_id, served);
-        let path = format!(
-            "/get-file-info?ts={ts}&trackId={}&quality={served}&codecs={}&transports={TRANSPORT}&sign={}",
-            escape::component(track_id),
-            escape::component(&CODECS.join(",")),
-            escape::component(&sign),
-        );
-        let info = self
-            .get(&path)
+        let source = self
+            .ya
+            .stream_source(track_id, Self::tier(quality))
             .await
             .with_context(|| format!("cannot find the file of {track_id}"))?;
-        let info = &info["downloadInfo"];
-        let url = wire::text(info, &["url"])
-            .or_else(|| {
-                wire::list(info, "urls")
-                    .first()
-                    .and_then(|url| url.as_str())
-            })
-            .with_context(|| format!("yandex named no file for {track_id}"))?;
         let response = self
             .http
-            .get(url)
+            .get(&source.url)
             .send()
             .await
             .context("cannot reach the yandex storage")?
             .error_for_status()
             .context("the yandex storage refused the file")?;
-        let key = wire::text(info, &["key"])
-            .filter(|_| wire::text(info, &["transport"]) != Some("raw"))
-            .map(str::to_owned);
         Ok(Opened {
             response,
-            key,
-            codec: wire::text(info, &["codec"]).map(str::to_owned),
-            bitrate: wire::number(info, &["bitrate"]),
+            key: source.key.as_ref().map(|key| hex(key.expose())),
+            codec: Some(source.codec),
+            bitrate: (source.bitrate_kbps > 0).then_some(u64::from(source.bitrate_kbps)),
         })
     }
 }
 
-/// The `get-file-info` signature: an HMAC-SHA256 of the query's values run together, in
-/// base64 with its last character dropped, as the Android app sends it.
-fn sign(ts: &str, track_id: &str, quality: &str) -> String {
-    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, SIGN_KEY);
-    let message = format!("{ts}{track_id}{quality}{}{TRANSPORT}", CODECS.concat());
-    let mut sign = STANDARD.encode(ring::hmac::sign(&key, message.as_bytes()));
-    sign.pop();
-    sign
+/// A playlist id of ours, `owner:kind`, as [`ya_music`] takes it.
+fn playlist_ref(id: &str) -> Result<PlaylistId> {
+    let (owner, kind) =
+        wire::split_playlist(id).with_context(|| format!("{id} is not a yandex playlist id"))?;
+    Ok(PlaylistId {
+        owner_uid: owner
+            .parse()
+            .with_context(|| format!("{id} has no numeric owner"))?,
+        kind: kind
+            .parse()
+            .with_context(|| format!("{id} has no numeric kind"))?,
+    })
+}
+
+/// A [`ya_music`] playlist id as ours.
+fn playlist_text(id: PlaylistId) -> String {
+    wire::playlist_id(&id.owner_uid.to_string(), &id.kind.to_string())
+}
+
+/// A file key as the hex the vault keeps it in.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// What a codec `get-file-info` names is, at its bitrate in kilobits a second. FLAC is left
@@ -618,45 +605,26 @@ impl MusicApi for YandexClient {
 
     async fn create_playlist(&self, name: &str) -> Result<String> {
         let created = self
-            .post(
-                &format!("/users/{}/playlists/create", escape::component(self.uid())),
-                &[("title", name), ("visibility", "private")],
-            )
+            .ya
+            .create_playlist(name)
             .await
             .context("cannot create the playlist")?;
-        wire::playlist(&created, self.uid())
-            .map(|playlist| playlist.id.as_str().to_owned())
-            .context("the created playlist came back with no id")
+        Ok(playlist_text(created.id))
     }
 
     async fn rename_playlist(&self, playlist_id: &str, name: &str) -> Result<()> {
-        let kind = self.own_kind(playlist_id)?;
-        self.post(
-            &format!(
-                "/users/{}/playlists/{}/name",
-                escape::component(self.uid()),
-                escape::component(kind)
-            ),
-            &[("value", name)],
-        )
-        .await
-        .context("cannot rename the playlist")?;
+        self.ya
+            .rename_playlist(self.own(playlist_id)?, name)
+            .await
+            .context("cannot rename the playlist")?;
         Ok(())
     }
 
     async fn delete_playlist(&self, playlist_id: &str) -> Result<()> {
-        let kind = self.own_kind(playlist_id)?;
-        self.post(
-            &format!(
-                "/users/{}/playlists/{}/delete",
-                escape::component(self.uid()),
-                escape::component(kind)
-            ),
-            &[],
-        )
-        .await
-        .context("cannot delete the playlist")?;
-        Ok(())
+        self.ya
+            .delete_playlist(self.own(playlist_id)?)
+            .await
+            .context("cannot delete the playlist")
     }
 
     async fn remove_playlist_from_library(&self, playlist_id: &str) -> Result<()> {
@@ -672,66 +640,21 @@ impl MusicApi for YandexClient {
             .await
     }
 
-    /// Inserts every track at the end in one change. The api wants each track's album too,
-    /// so the tracks are looked up first.
+    /// Inserts every track at the end in one change.
     async fn add_tracks_to_playlist(&self, playlist_id: &str, track_ids: &[String]) -> Result<()> {
-        let (playlist, tracks) =
-            tokio::join!(self.playlist_value(playlist_id), self.tracks(track_ids));
-        let (playlist, tracks) = (playlist?, tracks?);
-        let albums: HashMap<&str, &str> = tracks
-            .iter()
-            .filter_map(|track| {
-                Some((
-                    track.id.as_ref()?.provider()?,
-                    track.album_id.as_ref()?.as_str(),
-                ))
-            })
-            .collect();
-        let entries: Vec<Value> = track_ids
-            .iter()
-            .map(|id| match albums.get(id.as_str()) {
-                Some(album) => json!({ "id": id, "albumId": album }),
-                None => json!({ "id": id }),
-            })
-            .collect();
-        let at = wire::number(&playlist, &["trackCount"])
-            .unwrap_or_else(|| wire::list(&playlist, "tracks").len() as u64);
-        let revision = wire::number(&playlist, &["revision"]).unwrap_or_default();
-        self.change(
-            playlist_id,
-            revision,
-            json!({ "op": "insert", "at": at, "tracks": entries }),
-        )
-        .await
+        self.ya
+            .add_playlist_tracks(self.own(playlist_id)?, track_ids)
+            .await
+            .context("cannot add the tracks to the playlist")?;
+        Ok(())
     }
 
     async fn remove_track_from_playlist(&self, playlist_id: &str, track_id: &str) -> Result<()> {
-        let playlist = self.playlist_value(playlist_id).await?;
-        let entries = wire::list(&playlist, "tracks");
-        let at = entries
-            .iter()
-            .position(|entry| {
-                wire::id(&entry["id"]).as_deref() == Some(track_id)
-                    || wire::id(&entry["track"]["id"]).as_deref() == Some(track_id)
-            })
-            .with_context(|| format!("the playlist does not hold the track {track_id}"))?;
-        let album = wire::id(&entries[at]["albumId"]).or_else(|| {
-            wire::list(&entries[at]["track"], "albums")
-                .first()
-                .and_then(|album| wire::id(&album["id"]))
-        });
-        let revision = wire::number(&playlist, &["revision"]).unwrap_or_default();
-        self.change(
-            playlist_id,
-            revision,
-            json!({
-                "op": "delete",
-                "from": at,
-                "to": at + 1,
-                "tracks": [{ "id": track_id, "albumId": album }],
-            }),
-        )
-        .await
+        self.ya
+            .remove_playlist_tracks(self.own(playlist_id)?, &[track_id.to_owned()])
+            .await
+            .context("cannot remove the track from the playlist")?;
+        Ok(())
     }
 
     async fn saved_albums(&self) -> Result<Vec<Album>> {
@@ -853,18 +776,14 @@ impl MusicApi for YandexClient {
 #[async_trait]
 impl PlaylistVisibility for YandexClient {
     async fn set_playlist_public(&self, playlist_id: &str, public: bool) -> Result<()> {
-        let kind = self.own_kind(playlist_id)?;
-        let visibility = if public { "public" } else { "private" };
-        self.post(
-            &format!(
-                "/users/{}/playlists/{}/visibility",
-                escape::component(self.uid()),
-                escape::component(kind)
-            ),
-            &[("value", visibility)],
-        )
-        .await
-        .context("cannot change the playlist's visibility")?;
+        let visibility = match public {
+            true => ya_music::PlaylistVisibility::Public,
+            false => ya_music::PlaylistVisibility::Private,
+        };
+        self.ya
+            .set_playlist_visibility(self.own(playlist_id)?, visibility)
+            .await
+            .context("cannot change the playlist's visibility")?;
         Ok(())
     }
 }
