@@ -1445,7 +1445,7 @@ impl SettingsView {
             .w(px(420.))
             .close_button()
             .detail(t!("login-authorizing"))
-            .child(device_code(code, cx))
+            .child(device_code(code, url, cx))
             .action(
                 Button::new("settings-cancel-code")
                     .ghost()

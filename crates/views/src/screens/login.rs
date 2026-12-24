@@ -548,7 +548,7 @@ impl LoginView {
             .w(DIALOG)
             .close_button()
             .detail(t!("login-authorizing"))
-            .child(device_code(code, cx))
+            .child(device_code(code, url, cx))
             .action(
                 Button::new("login-cancel-code")
                     .ghost()
