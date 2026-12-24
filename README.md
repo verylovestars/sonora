@@ -40,6 +40,11 @@ Stream from your favorite services and play local files — all in one **native*
           <img width="1660" height="1030" alt="The Kinokoteikoku artist page with romanized lyrics" src="./.github/screenshots/artist.png" />
         </td>
       </tr>
+      <tr>
+        <td colspan="2">
+          <img width="1840" height="1282" alt="Yandex Music's My Wave and Made for you playlists on Home" src="./.github/screenshots/yandex-my-wave.png" />
+        </td>
+      </tr>
     </table>
 </div>
 <div align="center">
