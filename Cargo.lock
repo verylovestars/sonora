@@ -10030,9 +10030,9 @@ checksum = "7a5a4b21e1a62b67a2970e6831bc091d7b87e119e7f9791aef9702e3bef04448"
 
 [[package]]
 name = "ya-music"
-version = "0.2.0"
+version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "55a13129ba04064b6b71ac5b9f2723a4dc6c244572ef06da3f65b2fec5186c27"
+checksum = "71cb548d31f01051e9e53f08a1962402ed216adf851db669ee421be8a165ffdc"
 dependencies = [
  "base64 0.22.1",
  "chrono",
