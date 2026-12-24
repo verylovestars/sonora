@@ -6,6 +6,7 @@ mod client;
 mod decrypt;
 mod links;
 mod playback;
+mod wave;
 mod wire;
 
 use std::sync::Arc;
@@ -13,7 +14,7 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result};
 use async_trait::async_trait;
 
-use music::features::{Keeps, PlaylistVisibility, Qualities, Radio};
+use music::features::{Keeps, PlaylistVisibility, Qualities, Radio, Stations};
 use music::{
     Features, InputSource, MusicApi as _, MusicProvider, PlaybackFactory, PromptSink,
     ProviderSession, Shape, SignIn, SignInPrompt,
@@ -22,6 +23,7 @@ use music::{
 pub use auth::{TOKEN_PAGE, token};
 pub use client::YandexClient;
 pub use decrypt::Sealed;
+pub use wave::MY_WAVE;
 
 /// A Yandex track downloading and decrypting as it plays.
 pub type Stream = sound::stream::Stream<Sealed>;
@@ -70,6 +72,7 @@ fn session(client: YandexClient, profile: music::UserProfile) -> ProviderSession
         authenticated: true,
         features: Features::default()
             .with::<dyn Radio>(api.clone())
+            .with::<dyn Stations>(api.clone())
             .with::<dyn PlaylistVisibility>(api.clone())
             .fact(Keeps)
             .fact(Qualities(client::QUALITIES)),

@@ -90,6 +90,8 @@ pub struct Opened {
 #[derive(Clone)]
 pub struct YandexClient {
     pub(crate) http: reqwest::Client,
+    /// The same token through [`ya_music`], which asks for My Wave and the personal playlists.
+    ya: ya_music::Client,
     profile: UserProfile,
 }
 
@@ -130,8 +132,11 @@ impl YandexClient {
             .default_headers(headers)
             .build()
             .context("cannot build the yandex http client")?;
+        let ya = ya_music::Client::authenticated(&ya_music::AccessToken::new(token))
+            .context("cannot build the ya-music client")?;
         Ok(Self {
             http,
+            ya,
             profile: UserProfile {
                 id: String::new(),
                 display_name: String::new(),
@@ -140,8 +145,17 @@ impl YandexClient {
         })
     }
 
-    fn uid(&self) -> &str {
+    pub(crate) fn uid(&self) -> &str {
         &self.profile.id
+    }
+
+    pub(crate) fn ya(&self) -> &ya_music::Client {
+        &self.ya
+    }
+
+    /// Full tracks for `ids`, in the order asked for.
+    pub(crate) async fn lookup(&self, ids: &[String]) -> Result<Vec<Track>> {
+        self.tracks(ids).await
     }
 
     pub(crate) async fn get(&self, path: &str) -> Result<Value> {
@@ -451,6 +465,10 @@ impl MusicApi for YandexClient {
 
     async fn profile(&self) -> Result<UserProfile> {
         Ok(self.profile.clone())
+    }
+
+    async fn home(&self) -> Result<music::HomeFeed> {
+        self.wave_home().await
     }
 
     async fn artist(&self, artist_id: &str) -> Result<Artist> {

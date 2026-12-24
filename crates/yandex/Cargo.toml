@@ -21,6 +21,7 @@ serde.workspace = true
 serde_json.workspace = true
 sound.workspace = true
 tokio.workspace = true
+ya-music.workspace = true
 
 [lints]
 workspace = true
